@@ -26,6 +26,18 @@ export interface ArchivedIncident {
 
 export interface HandlingEvent { ticketId: string; userId: string | null; userName: string | null; at: string }
 
+export interface NocUserProfile { user_id: string; display_name: string | null; email: string }
+
+/** Resolve presentation names only; IDs and historical source records remain untouched. */
+export function synchronizeNocNames(incidents: ArchivedIncident[], handling: HandlingEvent[], profiles: NocUserProfile[]) {
+  const names = new Map(profiles.map((p) => [p.user_id, p.display_name?.trim() || p.email.split("@")[0]]));
+  const name = (id: string | null, historical: string | null) => id ? names.get(id) || historical : historical;
+  return {
+    incidents: incidents.map((i) => ({ ...i, createdByName: name(i.createdByUserId, i.createdByName), resolvedByName: name(i.resolvedByUserId, i.resolvedByName) })),
+    handling: handling.map((e) => ({ ...e, userName: name(e.userId, e.userName) })),
+  };
+}
+
 export type PeriodKind = "week" | "month" | "year" | "custom";
 export interface Period { kind: PeriodKind; start: Date; end: Date; label: string }
 
@@ -58,7 +70,7 @@ export function buildPeriod(kind: PeriodKind, anchor: Date, customEnd?: Date): P
     return { kind, start, end, label: `Tahun ${anchor.getFullYear()}` };
   }
   const a = sod(anchor), b = eod(customEnd ?? anchor);
-  const [start, end] = a <= b ? [a, b] : [sod(customEnd!), eod(anchor)];
+  const [start, end] = a <= b ? [a, b] : [sod(customEnd ?? anchor), eod(anchor)];
   return { kind, start, end, label: `${fmt(start)} – ${fmt(end)}` };
 }
 
@@ -177,7 +189,7 @@ export function topCategories(list: ArchivedIncident[], p: Period, limit = 8) {
 export type PerformanceTier = "Excellent" | "Very Good" | "Good" | "Average" | "Needs Improvement";
 export interface UserPerformance {
   key: string; name: string; teams: string[];
-  created: number; handled: number; resolved: number; outstanding: number;
+  created: number; handled: number; resolved: number; outstanding: number; workload: number;
   avgResolutionMs: number; slaPct: number | null; resolutionRate: number;
   createdScore: number; resolvedScore: number; score: number; tier: PerformanceTier;
   createdIncidents: ArchivedIncident[]; resolvedIncidents: ArchivedIncident[];
@@ -234,7 +246,7 @@ export function rankUsers(list: ArchivedIncident[], events: HandlingEvent[], p: 
     const ok = durs.filter((d) => d <= SLA_THRESHOLD_MS).length;
     const workload = new Set([...a.created.keys(), ...a.handled, ...a.resolved.keys()]).size;
     return {
-      key, name: a.name, teams: [...a.teams].slice(0, 5),
+      key, name: a.name, teams: [...a.teams], workload,
       created: created.length, handled: a.handled.size, resolved: res.length, outstanding: a.outstanding.size,
       avgResolutionMs: durs.length ? durs.reduce((x, y) => x + y, 0) / durs.length : 0,
       slaPct: res.length ? Math.round((ok / res.length) * 100) : null,

@@ -1,11 +1,13 @@
 import type { Bucket, Kpis, Period, TrendLabel, UserPerformance, ArchivedIncident } from "@/lib/nocAnalytics";
 import { durationMs, formatDuration, isCreatedIn, isResolvedIn } from "@/lib/nocAnalytics";
+import { toLocalDateStr } from "@/lib/dateUtils";
 
 interface PdfInput {
   period: Period; kpis: Kpis; prevKpis: Kpis; trend: TrendLabel;
   daily: Bucket[]; weekly: Bucket[]; monthly: Bucket[];
   categories: { name: string; value: number }[];
   users: UserPerformance[]; incidents: ArchivedIncident[];
+  filter?: { user: string; team: string };
 }
 
 const fmtDT = (s: string | null) => (s ? new Date(s).toLocaleString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-");
@@ -24,6 +26,12 @@ export async function exportNocPdf(d: PdfInput) {
   doc.text(`Laporan Performa Incident & Team NOC · ${d.period.label}`, M, 18);
   doc.text(`Dibuat ${new Date().toLocaleString("id-ID")}`, W - M, 18, { align: "right" });
   y = 34;
+  if (d.filter) {
+    doc.setTextColor(40, 40, 40); doc.setFontSize(8);
+    const user = d.filter.user === "all" ? "Semua user" : d.users.find((u) => u.key === d.filter?.user)?.name || d.filter.user;
+    const lines = doc.splitTextToSize(`User: ${user} · Tim: ${d.filter.team || "Semua tim"}`, W - 2 * M);
+    doc.text(lines, M, y); y += lines.length * 4 + 5;
+  }
 
   const section = (title: string) => {
     if (y > H - 40) { doc.addPage(); y = 18; }
@@ -82,7 +90,7 @@ export async function exportNocPdf(d: PdfInput) {
   table(["Top 5", "User", "Resolved", "SLA", "Skor"], d.users.slice(0, 5).map((u, i) => [i + 1, u.name, u.resolved, u.slaPct === null ? "-" : `${u.slaPct}%`, u.score]));
 
   section("7. Daftar Incident");
-  const list = d.incidents.filter((i) => isCreatedIn(i, d.period) || isResolvedIn(i, d.period));
+  const list = d.filter ? d.incidents : d.incidents.filter((i) => isCreatedIn(i, d.period) || isResolvedIn(i, d.period));
   table(["ID Incident", "Deskripsi/Kategori", "Status", "Create By", "Created At", "Resolved By", "Resolved At", "Durasi"],
     list.map((i) => [i.ticketId, `${i.constraint}${i.description ? ` — ${i.description.slice(0, 90)}` : ""}`, i.status, i.createdByName || "-", fmtDT(i.createdAt), i.resolvedAt ? i.resolvedByName || "Unassigned" : "-", fmtDT(i.resolvedAt), i.resolvedAt ? formatDuration(durationMs(i)) : "-"]));
 
@@ -92,5 +100,5 @@ export async function exportNocPdf(d: PdfInput) {
     doc.text(`Halaman ${i} dari ${pages}`, W - M, H - 6, { align: "right" });
     doc.text("ICONRITEL · NOC Performance", M, H - 6);
   }
-  doc.save(`laporan_noc_${d.period.kind}_${d.period.start.toISOString().slice(0, 10)}.pdf`);
+  doc.save(`laporan_noc_${d.period.kind}_${toLocalDateStr(d.period.start)}.pdf`);
 }

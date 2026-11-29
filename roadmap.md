@@ -1,5 +1,8 @@
 # Current tasks
 
+- [ ] Synchronize NOC analytics names with User Management by permanent user ID, including open details and fresh PDF/Excel exports; preserve archive and 50/50 scoring.
+- [ ] Add filtered Excel ranking, productivity details, and incident recap; verify real-data exports and desktop/mobile custom filters.
+
 - [x] Add admin-only Settings Data Management for Eviden NOC: filtered selection, detail, controlled bulk/single deletion, private-file cleanup, durable audit; 14 tests passed, real Admin desktop/mobile flow verified with temporary evaluations, related rows/files removed and unselected evaluation preserved.
 
 - [x] Match Team NOC Custom to the existing Ranking User NOC calendar with direct range selection, identical sizing and dropdown; desktop calendar and real-data ranking verified, 13 analytics tests passed.

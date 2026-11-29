@@ -25,6 +25,8 @@ import { ALL_MENUS, getDefaultPaths } from "@/lib/menuAccess";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { getActionLabel, useActivityLog } from "@/hooks/useActivityLog";
+import { useQueryClient } from "@tanstack/react-query";
+import { NOC_USER_DIRECTORY_KEY } from "@/hooks/useNocUserDirectory";
 
 interface UserActivity {
   user_id: string;
@@ -85,6 +87,7 @@ const ROLE_LEGEND: { role: AppRoleValue; desc: string; items: [string, string][]
 ];
 
 export function UserManagement() {
+  const queryClient = useQueryClient();
   const { isAdmin } = useUserRole();
   const { user: currentAuthUser } = useAuth();
   const [users, setUsers] = useState<UserWithRole[]>([]);
@@ -361,6 +364,7 @@ export function UserManagement() {
       );
 
       toast.success("Username berhasil diperbarui");
+      void queryClient.invalidateQueries({ queryKey: NOC_USER_DIRECTORY_KEY });
       logActivity("edit_username", `${editingUser.email} → ${trimmedName}`);
       setEditingUser(null);
     } catch (error) {

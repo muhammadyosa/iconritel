@@ -22,6 +22,10 @@ import {
   topCategories, rankUsers, formatDuration, durationMs, type PeriodKind, type UserPerformance, type TrendLabel,
 } from "@/lib/nocAnalytics";
 import { exportNocPdf } from "./nocPdf";
+import { useQueryClient } from "@tanstack/react-query";
+import { fetchNocUserDirectory, NOC_USER_DIRECTORY_KEY, useNocUserDirectory } from "@/hooks/useNocUserDirectory";
+import { synchronizeNocNames } from "@/lib/nocAnalytics";
+import { buildNocReport, filterNocUsers } from "@/lib/nocReport";
 
 const cfg: ChartConfig = {
   created: { label: "Created", color: "hsl(var(--primary))" },
@@ -46,13 +50,15 @@ const tierClass: Record<UserPerformance["tier"], string> = {
 };
 
 export function NocPerformancePanel({ variant }: { variant: "incident" | "team" }) {
+  const queryClient = useQueryClient();
+  const directory = useNocUserDirectory();
   const [kind, setKind] = useState<PeriodKind>("month");
   const [anchor, setAnchor] = useState(() => toLocalDateStr(new Date()));
   const [customEnd, setCustomEnd] = useState(() => toLocalDateStr(new Date()));
   const [userFilter, setUserFilter] = useState("all");
   const [teamFilter, setTeamFilter] = useState("");
   const [trendGrain, setTrendGrain] = useState<"daily" | "weekly" | "monthly">("daily");
-  const [detail, setDetail] = useState<UserPerformance | null>(null);
+  const [detailKey, setDetailKey] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [customRange, setCustomRange] = useState<DateRange | undefined>(() => ({
     from: parseLocalDateStr(anchor), to: parseLocalDateStr(customEnd),
@@ -73,8 +79,7 @@ export function NocPerformancePanel({ variant }: { variant: "incident" | "team" 
   const prev = useMemo(() => previousPeriod(period), [period]);
   const range = periodFetchRange(period, prev);
   const { data, isLoading, error } = useIncidentArchive(range.from, range.to);
-  const incidents = data?.incidents ?? [];
-  const handling = data?.handling ?? [];
+  const { incidents, handling } = useMemo(() => synchronizeNocNames(data?.incidents ?? [], data?.handling ?? [], directory.data ?? []), [data, directory.data]);
 
   const a = useMemo(() => {
     const now = new Date();
@@ -89,30 +94,41 @@ export function NocPerformancePanel({ variant }: { variant: "incident" | "team" 
     };
   }, [incidents, handling, period, prev]);
 
-  const teamUsers = useMemo(() => {
-    const q = teamFilter.trim().toUpperCase();
-    return a.users.filter((u) => (userFilter === "all" || u.key === userFilter) && (!q || u.teams.some((t) => t.toUpperCase().includes(q))));
-  }, [a.users, userFilter, teamFilter]);
+  const teamUsers = useMemo(() => filterNocUsers(a.users, { user: userFilter, team: teamFilter }), [a.users, userFilter, teamFilter]);
+  const detail = a.users.find((u) => u.key === detailKey) ?? null;
 
   const delta = (c: number, p: number) => (p ? `${c >= p ? "+" : ""}${Math.round(((c - p) / p) * 100)}% vs sebelumnya` : "vs sebelumnya: -");
 
-  const doExport = async () => {
+  const doExport = async (format: "pdf" | "excel") => {
     setExporting(true);
-    try { await exportNocPdf({ period, ...a, incidents }); toast.success("PDF berhasil diunduh"); }
-    catch { toast.error("Gagal membuat PDF"); }
+    try {
+      // Never export a stale cached name, even if a profile event has not arrived yet.
+      const profiles = await fetchNocUserDirectory();
+      queryClient.setQueryData(NOC_USER_DIRECTORY_KEY, profiles);
+      const latest = synchronizeNocNames(data?.incidents ?? [], data?.handling ?? [], profiles);
+      const users = rankUsers(latest.incidents, latest.handling, period);
+      const report = buildNocReport(latest.incidents, latest.handling, users, period, prev, { user: userFilter, team: teamFilter });
+      if (format === "pdf") await exportNocPdf(report);
+      else { const { exportNocExcel } = await import("./nocExcel"); exportNocExcel(report); }
+      toast.success(`${format === "pdf" ? "PDF" : "Excel"} berhasil diunduh`);
+    }
+    catch { toast.error("Gagal membuat laporan. Pastikan data dan nama user berhasil dimuat, lalu coba lagi."); }
     finally { setExporting(false); }
   };
 
   const userTrend = (u: UserPerformance | null, grain: typeof trendGrain) => {
+    const q = teamFilter.trim().toUpperCase();
+    const scope = incidents.filter((i) => !q || i.serpo.toUpperCase().includes(q));
+    const scopeIds = new Set(scope.map((i) => i.ticketId));
     const buckets = grain === "monthly" ? a.monthly : grain === "weekly" ? a.weekly : a.daily;
     return buckets.map((b) => {
       const inB = (s: string | null) => !!s && new Date(s) >= b.start && new Date(s) <= b.end;
       const match = (id: string | null, name: string | null) => !u || (id || name?.trim().toLowerCase() || "unassigned") === u.key;
       return {
         label: b.label,
-        created: incidents.filter((i) => inB(i.createdAt) && match(i.createdByUserId, i.createdByName)).length,
-        handled: new Set(handling.filter((e) => inB(e.at) && match(e.userId, e.userName)).map((e) => e.ticketId)).size,
-        resolved: incidents.filter((i) => i.status === "Resolved" && inB(i.resolvedAt) && match(i.resolvedByUserId, i.resolvedByName)).length,
+        created: scope.filter((i) => inB(i.createdAt) && match(i.createdByUserId, i.createdByName)).length,
+        handled: new Set(handling.filter((e) => (!q || scopeIds.has(e.ticketId)) && inB(e.at) && match(e.userId, e.userName)).map((e) => e.ticketId)).size,
+        resolved: scope.filter((i) => i.status === "Resolved" && inB(i.resolvedAt) && match(i.resolvedByUserId, i.resolvedByName)).length,
       };
     });
   };
@@ -155,8 +171,11 @@ export function NocPerformancePanel({ variant }: { variant: "incident" | "team" 
           {kind === "custom" && <Input type="date" aria-label="Tanggal akhir" value={customEnd} onChange={(e) => e.target.value && setCustomEnd(e.target.value)} className="h-7 w-[140px] text-[11px]" />}
         </>
       )}
-      <Button size="sm" variant="outline" className="h-7 text-[11px] ml-auto" onClick={doExport} disabled={exporting || isLoading}>
+      <Button size="sm" variant="outline" className="h-7 text-[11px] ml-auto" onClick={() => doExport("pdf")} disabled={exporting || isLoading || directory.isLoading || !!error || !!directory.error}>
         {exporting ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : <FileDown className="h-3 w-3 mr-1" />} Export PDF
+      </Button>
+      <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => doExport("excel")} disabled={exporting || isLoading || directory.isLoading || !!error || !!directory.error}>
+        <FileDown className="h-3 w-3 mr-1" /> Export Excel (.xlsx)
       </Button>
     </div>
   );
@@ -183,6 +202,7 @@ export function NocPerformancePanel({ variant }: { variant: "incident" | "team" 
       </CardHeader>
       <CardContent className="p-2 sm:p-3 space-y-3">
         {error && <p className="text-xs text-destructive">Gagal memuat arsip incident.</p>}
+        {directory.error && <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">Gagal memuat nama terbaru dari User Management.<Button size="sm" variant="outline" onClick={() => directory.refetch()}>Coba lagi</Button></div>}
         <p className="text-[10px] text-muted-foreground">Sumber: arsip incident permanen (aktif sejak 11 Nov 2026). Incident yang terhapus sebelum tanggal itu tidak memiliki detail lengkap.</p>
 
         {variant === "incident" && (
@@ -282,7 +302,7 @@ export function NocPerformancePanel({ variant }: { variant: "incident" | "team" 
                     <TableRow key={u.key} className="hover:bg-muted/30">
                       <TableCell className="py-1.5 w-8"><span className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold ${i < 3 ? "bg-primary/15 text-primary" : "text-muted-foreground"}`}>{i + 1}</span></TableCell>
                       <TableCell className="py-1.5 min-w-[160px]">
-                        <Button variant="link" className="h-auto p-0 text-xs font-semibold" onClick={() => setDetail(u)}>{u.name}</Button>
+                        <Button variant="link" className="h-auto p-0 text-xs font-semibold" onClick={() => setDetailKey(u.key)}>{u.name}</Button>
                         <div className="mt-1 space-y-0.5" aria-label={`Created ${u.created}, Handled ${u.handled}, Resolved ${u.resolved}`}>
                           {([["bg-primary", u.created], ["bg-warning", u.handled], ["bg-success", u.resolved]] as const).map(([c, v], k) => (
                             <div key={k} className="h-1 rounded-full bg-muted overflow-hidden"><div className={`h-full rounded-full ${c}`} style={{ width: `${(v / max) * 100}%` }} /></div>
@@ -307,7 +327,7 @@ export function NocPerformancePanel({ variant }: { variant: "incident" | "team" 
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${i < 3 ? "bg-primary/15 text-primary" : "text-muted-foreground"}`}>{i + 1}</span>
-                      <Button variant="link" className="h-auto min-w-0 p-0 text-xs font-semibold whitespace-normal text-left" onClick={() => setDetail(u)}>{u.name}</Button>
+                      <Button variant="link" className="h-auto min-w-0 p-0 text-xs font-semibold whitespace-normal text-left" onClick={() => setDetailKey(u.key)}>{u.name}</Button>
                     </div>
                     <Badge variant="outline" className={`text-[9px] whitespace-nowrap ${tierClass[u.tier]}`}>{u.tier} · {u.score}</Badge>
                   </div>
@@ -330,7 +350,7 @@ export function NocPerformancePanel({ variant }: { variant: "incident" | "team" 
         </ChartCard>
       </CardContent>
 
-      <Dialog open={!!detail} onOpenChange={(o) => !o && setDetail(null)}>
+      <Dialog open={!!detail} onOpenChange={(o) => !o && setDetailKey(null)}>
         <DialogContent className="w-[calc(100vw-1rem)] max-w-4xl max-h-[90vh] overflow-auto p-3 sm:p-6">
           {detail && (() => {
             const prevU = a.prevUsers.find((u) => u.key === detail.key);
